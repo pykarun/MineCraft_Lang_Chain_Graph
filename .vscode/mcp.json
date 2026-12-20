@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "minecraft-agent": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${workspaceFolder}/src/mcp-server.js"]
+    }
+  }
+}

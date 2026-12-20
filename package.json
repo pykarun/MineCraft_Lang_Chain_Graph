@@ -1,0 +1,25 @@
+{
+  "name": "minecraft-agent-architectures",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A minimal Mineflayer bot for the Minecraft agent comparison project.",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "mcp": "node src/mcp-server.js",
+    "langchain": "node src/langchain-agent.mjs",
+    "langgraph": "node src/langgraph-agent.mjs",
+    "check": "node --check src/index.js && node --check src/minecraft-controller.js && node --check src/mcp-server.js && node --check src/langchain-agent.mjs && node --check src/langgraph-agent.mjs && node --check src/runner-pause.mjs && node --check src/run-metrics.mjs"
+  },
+  "dependencies": {
+    "@langchain/langgraph": "^1.8.1",
+    "@langchain/mcp-adapters": "^2.0.3",
+    "@langchain/openai": "^1.9.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "dotenv": "^16.4.7",
+    "langchain": "^1.6.13",
+    "mineflayer": "^4.33.0",
+    "mineflayer-pathfinder": "^2.4.5",
+    "zod": "^4.6.7"
+  }
+}
