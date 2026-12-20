@@ -218,6 +218,35 @@ function createMinecraftController() {
     return { maxDistance, logs };
   }
 
+  async function navigateToSide(position) {
+    const goal = new goals.GoalNear(position.x, position.y, position.z, 1);
+    let lastPosition = bot.entity.position.clone();
+    let stallTimer;
+    let deadlineTimer;
+
+    const stalled = new Promise((_, reject) => {
+      stallTimer = setInterval(() => {
+        const current = bot.entity.position;
+        const moved = Math.hypot(current.x - lastPosition.x, current.z - lastPosition.z);
+        lastPosition = current.clone();
+        if (moved < 0.3) {
+          reject(new Error('Navigation stalled: no horizontal progress in 3 seconds.'));
+        }
+      }, 3000);
+    });
+    const deadline = new Promise((_, reject) => {
+      deadlineTimer = setTimeout(() => reject(new Error('Navigation timed out after 20 seconds.')), 20000);
+    });
+
+    try {
+      await Promise.race([bot.pathfinder.goto(goal), stalled, deadline]);
+    } finally {
+      clearInterval(stallTimer);
+      clearTimeout(deadlineTimer);
+      bot.pathfinder.setGoal(null);
+    }
+  }
+
   async function moveTo(x, y, z) {
     if (![x, y, z].every(Number.isInteger)) {
       throw new Error('Navigation coordinates must be integers.');
@@ -239,51 +268,39 @@ function createMinecraftController() {
     ];
     const sideTargets = sideOffsets
       .map(([dx, dz]) => logPosition.offset(dx, 0, dz))
-      .filter((position) => {
+      .map((position) => {
         const feet = bot.blockAt(position);
         const head = bot.blockAt(position.offset(0, 1, 0));
-        return feet?.name !== 'water'
+        const ground = bot.blockAt(position.offset(0, -1, 0));
+        const open = feet?.name !== 'water'
           && head?.name !== 'water'
           && (!feet || feet.boundingBox !== 'block')
-          && (!head || head.boundingBox !== 'block');
+          && (!head || head.boundingBox !== 'block')
+          && ground?.boundingBox === 'block';
+        return { position, open, blockedBy: !open ? [feet?.name, head?.name, ground?.name].filter(Boolean).join(',') : null };
       })
-      .sort((first, second) => bot.entity.position.distanceTo(first) - bot.entity.position.distanceTo(second));
+      .filter((candidate) => candidate.open)
+      .sort((first, second) => bot.entity.position.distanceTo(first.position) - bot.entity.position.distanceTo(second.position));
 
     if (sideTargets.length === 0) {
-      throw new Error('No walkable side found beside the log.');
+      failedTargets.set(targetKey, Date.now() + 30000);
+      throw new Error('No walkable side found beside the log. The target is blocked or surrounded.');
     }
 
-    let timeout;
-    try {
+    let lastError;
+    for (const [index, side] of sideTargets.slice(0, 3).entries()) {
       try {
-        await Promise.race([
-          bot.pathfinder.goto(new goals.GoalNear(sideTargets[0].x, sideTargets[0].y, sideTargets[0].z, 1)),
-          new Promise((_, reject) => {
-            timeout = setTimeout(() => {
-              bot.pathfinder.setGoal(null);
-              reject(new Error('Navigation timed out after 20 seconds.'));
-            }, 20000);
-          }),
-        ]);
+        await navigateToSide(side.position);
+        failedTargets.delete(targetKey);
+        return getPosition();
       } catch (error) {
-        failedTargets.set(targetKey, Date.now() + 30000);
-        await move('forward', 0.6, true);
-        await Promise.race([
-          bot.pathfinder.goto(new goals.GoalNear(sideTargets[0].x, sideTargets[0].y, sideTargets[0].z, 1)),
-          new Promise((_, reject) => {
-            timeout = setTimeout(() => {
-              bot.pathfinder.setGoal(null);
-              reject(new Error('Navigation timed out after another 20 seconds.'));
-            }, 20000);
-          }),
-        ]);
+        lastError = error;
+        await jump('forward').catch(() => undefined);
       }
-    } finally {
-      clearTimeout(timeout);
     }
 
-    failedTargets.delete(targetKey);
-    return getPosition();
+    failedTargets.set(targetKey, Date.now() + 30000);
+    throw lastError;
   }
 
   function getTargetPosition(x, y, z) {
@@ -353,23 +370,72 @@ function createMinecraftController() {
       throw new Error(`Breaking ${block.name} is disabled; only demo blocks and wood logs may be removed.`);
     }
 
-    await bot.dig(block);
-
     const harvestName = block.name;
     const inventoryBefore = bot.inventory.items()
       .filter((item) => item.name === harvestName)
       .reduce((total, item) => total + item.count, 0);
+    const dropCenter = targetPosition.offset(0.5, 0.5, 0.5);
+    let droppedEntity;
+    const rememberDrop = (entity) => {
+      if (entity.position.distanceTo(dropCenter) <= 4) {
+        droppedEntity = entity;
+      }
+    };
+    bot.on('itemDrop', rememberDrop);
+
+    try {
+      await bot.dig(block);
+    } finally {
+      setTimeout(() => bot.removeListener('itemDrop', rememberDrop), 5000);
+    }
 
     let inventoryCount = inventoryBefore;
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 500));
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
       inventoryCount = bot.inventory.items()
         .filter((item) => item.name === harvestName)
         .reduce((total, item) => total + item.count, 0);
       if (inventoryCount > inventoryBefore) {
         break;
       }
+
+      const nearbyDrop = droppedEntity
+        && bot.entities[droppedEntity.id]
+        && droppedEntity.position
+        ? droppedEntity
+        : Object.values(bot.entities).find((entity) => entity.name === 'item'
+          && entity.position.distanceTo(dropCenter) <= 4);
+      if (!nearbyDrop) {
+        continue;
+      }
+
+      const goal = new goals.GoalNear(
+        nearbyDrop.position.x,
+        nearbyDrop.position.y,
+        nearbyDrop.position.z,
+        0.5,
+      );
+      let itemApproachTimer;
+      try {
+        await Promise.race([
+          bot.pathfinder.goto(goal),
+          new Promise((_, reject) => {
+            itemApproachTimer = setTimeout(() => {
+              reject(new Error('Dropped item approach timed out.'));
+            }, 2000);
+          }),
+        ]);
+      } catch (error) {
+        bot.pathfinder.setGoal(null);
+        if (!['GoalChanged', 'PathStopped'].includes(error.name)) {
+          console.error(`Could not collect dropped ${harvestName}: ${error.message}`);
+        }
+      } finally {
+        clearTimeout(itemApproachTimer);
+      }
     }
+
+    bot.removeListener('itemDrop', rememberDrop);
 
     return {
       x,

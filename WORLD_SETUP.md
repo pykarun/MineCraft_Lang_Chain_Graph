@@ -1,6 +1,6 @@
 # Flat Minecraft Test World
 
-Use a separate world named `wood-test` for consistent LangChain and LangGraph runs.
+Use a separate world named `world-flat-trees` for consistent LangChain and LangGraph runs.
 
 ## Server setup
 
@@ -13,20 +13,23 @@ stop
 In `C:\minecraft-server\server.properties`, set:
 
 ```properties
-level-name=wood-test
+level-name=world-flat-trees
+level-type=minecraft\:flat
+generator-settings={}
+generate-structures=false
 gamemode=survival
 difficulty=peaceful
 spawn-protection=0
 ```
 
-Start Paper:
+Start Paper after editing the file:
 
 ```powershell
 cd C:\minecraft-server
 java -jar paper.jar
 ```
 
-The server creates the world when it starts. A fresh world is not automatically flat unless the server or a flat-world plugin is configured to use a flat generator.
+Changing `level-type` only affects a newly created world. Use a new `level-name` when switching from a normal world to a flat world. Do not delete or reset the main `world` directory.
 
 ## Flat arena
 
@@ -59,18 +62,18 @@ stop
 Back up the test world if needed:
 
 ```powershell
-Copy-Item "C:\minecraft-server\wood-test" "C:\minecraft-server\wood-test-backup-$(Get-Date -Format yyyyMMdd-HHmmss)" -Recurse
+Copy-Item "C:\minecraft-server\world-flat-trees" "C:\minecraft-server\world-flat-trees-backup-$(Get-Date -Format yyyyMMdd-HHmmss)" -Recurse
 ```
 
 Delete or rename the old world, then restart Paper:
 
 ```powershell
-Rename-Item "C:\minecraft-server\wood-test" "wood-test-old-$(Get-Date -Format yyyyMMdd-HHmmss)"
+Rename-Item "C:\minecraft-server\world-flat-trees" "world-flat-trees-old-$(Get-Date -Format yyyyMMdd-HHmmss)"
 cd C:\minecraft-server
 java -jar paper.jar
 ```
 
-Paper creates a new `wood-test` world on startup.
+Paper creates a new `world-flat-trees` world on startup.
 
 Do not delete or reset the main `world` directory. Keep the flat test world separate so valuable or existing progress remains untouched.
 
@@ -100,3 +103,42 @@ Place eight reachable oak logs:
 ```
 
 For a one-command repeat baseline, place the same nine logs in the same location each run after clearing them. Players and logs must be on the same y-level for consistent pathfinding.
+
+## Build 121 uniform trees
+
+For a larger full-tree test, this project includes a Paper 1.21.11 datapack at:
+
+```text
+C:\minecraft-server\world-flat-trees\datapacks\uniform_trees
+```
+
+Its `tree_test:build_grid` function creates a flat `11 x 11` grid containing 121 trees:
+
+- Every trunk base is at the same y-level.
+- Every trunk is four oak logs tall.
+- Leaves begin at four blocks above the ground, above normal walking height.
+- Trees are spaced 10 blocks apart in both directions.
+- Leaves are persistent, so they do not decay.
+- The function clears a 110 x 110 area around the placement center.
+
+Stand in the center of the desired grid, then run:
+
+```text
+/reload
+/execute at coolster_365 run function tree_test:build_grid
+```
+
+Run the second command only while standing in the flat test world. It replaces terrain and clears blocks in the build area. The generated tree trunks share the same ground height, and the elevated leaves leave open walking space between the trunks for Mineflayer pathfinding.
+
+## Prepare the players and bots
+
+After both framework bots have spawned, run these operator commands while `coolster_365` is in the desired starting location:
+
+```text
+/tp LangChain coolster_365
+/tp LangGraph coolster_365
+/give @a minecraft:diamond_axe
+/time set day
+```
+
+The `/give @a` command gives a diamond axe to every connected player and bot. Run the teleport commands after each bot has joined; offline or disconnected players cannot be teleported.

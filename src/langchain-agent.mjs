@@ -69,8 +69,8 @@ async function main() {
       tools,
       systemPrompt: [
         'You control a Minecraft bot only through the supplied MCP tools.',
-        'For the wood-gathering mission, continuously repeat this cycle until the mission duration expires: find the nearest reachable wood log, navigate near it, break it, verify the inventory increased, then find the next log.',
-        'Do not stop after collecting one log. Use remaining time to collect more logs from reassessed targets. Never claim collection succeeded unless inventory verification confirms it.',
+        'This mission is continuous until the timer expires. After every successful break and inventory verification, immediately call find_wood again, navigate to another reachable log, break it, and verify inventory again.',
+        'Do not return a final answer after collecting a log. Keep tool-calling until the mission timer, AI-call limit, or tool-call limit stops the run. Never claim collection succeeded unless inventory verification confirms it.',
       ].join(' '),
     });
 
@@ -94,22 +94,52 @@ async function main() {
 
     let result = { messages: [] };
     let finalResult = '(No final response.)';
+    let totalToolCalls = 0;
 
-    try {
-      result = await agent.invoke({
-        messages: [{ role: 'user', content: mission }],
-      }, { recursionLimit: Math.max(60, limits.aiCalls * 2 + limits.toolCalls), signal: abortController.signal });
-    } catch (error) {
-      if (abortController.signal.aborted) {
-        timedOut = true;
-      } else {
+    for (let round = 0; round < 12; round += 1) {
+      if (abortController.signal.aborted || tracker.metrics.aiCalls >= limits.aiCalls || totalToolCalls >= limits.toolCalls) {
+        break;
+      }
+
+      const continuePrompt = round === 0
+        ? mission
+        : 'Continue the continuous mission now. Reassess find_wood, move near another log, break it, verify inventory, and continue until the timer or call limit expires.';
+
+      try {
+        result = await agent.invoke({
+          messages: [{ role: 'user', content: continuePrompt }],
+        }, { recursionLimit: Math.max(300, limits.aiCalls * 3 + limits.toolCalls), signal: abortController.signal });
+      } catch (error) {
+        if (abortController.signal.aborted) {
+          timedOut = true;
+          break;
+        }
         throw error;
+      }
+
+      const roundToolCalls = countToolCalls(result.messages);
+      totalToolCalls += roundToolCalls;
+      countMessageUsage(result.messages, tracker.metrics);
+
+      for (const call of result.messages.flatMap((message) => message.tool_calls || [])) {
+        console.log(`Tool call: ${call.name} ${JSON.stringify(call.args)}`);
+      }
+
+      const roundFinal = result.messages.at(-1);
+      finalResult = typeof roundFinal?.content === 'string'
+        ? roundFinal.content
+        : JSON.stringify(roundFinal?.content ?? '(No final response.)');
+      console.log(`Collection round ${round + 1}: ${finalResult}`);
+
+      if (Date.now() - startedAt >= missionSeconds * 1000) {
+        timedOut = true;
+        abortController.abort();
+        break;
       }
     }
 
     clearTimeout(timeoutHandle);
 
-    const totalToolCalls = countToolCalls(result.messages);
     countMessageUsage(result.messages, tracker.metrics);
 
     for (const call of result.messages.flatMap((message) => message.tool_calls || [])) {
